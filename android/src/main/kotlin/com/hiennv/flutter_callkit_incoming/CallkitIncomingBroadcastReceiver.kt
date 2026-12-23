@@ -106,49 +106,141 @@ class CallkitIncomingBroadcastReceiver : BroadcastReceiver() {
                 putExtra(CallkitConstants.EXTRA_CALLKIT_INCOMING_DATA, data)
                 `package` = context.packageName
             }
-    }
 
-    // Get notification manager dynamically to handle plugin lifecycle properly
-    private fun getCallkitNotificationManager(): CallkitNotificationManager? {
-        return FlutterCallkitIncomingPlugin.getInstance()?.getCallkitNotificationManager()
-    }
+        /**
+         * Shows an incoming call: registers it with Telecom, posts its notification (or
+         * opens the full screen activity) and stores it. Everything is done when this
+         * returns.
+         *
+         * The plugin calls it directly rather than through ACTION_CALL_INCOMING. A
+         * broadcast may wait on a busy phone, and Android may kill the process of a
+         * terminated app that a push started before it arrives. The process started
+         * again for the broadcast has no plugin instance, so nothing was shown.
+         */
+        fun showIncomingCall(context: Context, data: Bundle) {
+            try {
+                registerTelecomIncomingCall(context, data)
+                val incomingData = Data.fromBundle(data)
+                if (incomingData.isFullScreen) {
+                    val intent = CallkitIncomingActivity.getIntent(context, data)
+                    context.startActivity(intent)
+                } else {
+                    getCallkitNotificationManager()?.showIncomingNotification(data)
+                    sendEventFlutter(CallkitConstants.ACTION_CALL_INCOMING, data)
+                    addCall(context, incomingData)
+                }
+            } catch (error: Exception) {
+                Log.e(TAG, null, error)
+            }
+        }
 
-    @SuppressLint("MissingPermission")
-    private fun registerTelecomIncomingCall(context: Context, data: Bundle) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val parsed = try {
-            Data.fromBundle(data)
-        } catch (e: Exception) {
-            null
-        } ?: return
-        if (parsed.id.isEmpty()) return
-        if (CallkitConnection.find(parsed.id) != null) {
-            Log.d(TAG, "Telecom call already registered id=${parsed.id} — skip")
-            return
+        // Get notification manager dynamically to handle plugin lifecycle properly
+        private fun getCallkitNotificationManager(): CallkitNotificationManager? {
+            return FlutterCallkitIncomingPlugin.getInstance()?.getCallkitNotificationManager()
         }
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.MANAGE_OWN_CALLS)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            Log.w(TAG, "MANAGE_OWN_CALLS not granted — Telecom incoming skipped")
-            return
+
+        @SuppressLint("MissingPermission")
+        private fun registerTelecomIncomingCall(context: Context, data: Bundle) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+            val parsed = try {
+                Data.fromBundle(data)
+            } catch (e: Exception) {
+                null
+            } ?: return
+            if (parsed.id.isEmpty()) return
+            if (CallkitConnection.find(parsed.id) != null) {
+                Log.d(TAG, "Telecom call already registered id=${parsed.id} — skip")
+                return
+            }
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.MANAGE_OWN_CALLS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                Log.w(TAG, "MANAGE_OWN_CALLS not granted — Telecom incoming skipped")
+                return
+            }
+            val telecom = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager ?: return
+            val manager = InAppCallManager(context.applicationContext)
+            val handle = manager.getPhoneAccountHandle()
+            val extras = Bundle().apply {
+                putBundle(CallkitConnection.EXTRA_CALL_BUNDLE, data)
+                putInt(
+                    TelecomManager.EXTRA_INCOMING_VIDEO_STATE,
+                    android.telecom.VideoProfile.STATE_AUDIO_ONLY,
+                )
+            }
+            try {
+                telecom.addNewIncomingCall(handle, extras)
+                Log.d(TAG, "Telecom addNewIncomingCall id=${parsed.id}")
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Telecom addNewIncomingCall rejected: ${e.message}")
+            } catch (e: Exception) {
+                Log.w(TAG, "Telecom addNewIncomingCall error: ${e.message}")
+            }
         }
-        val telecom = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager ?: return
-        val manager = InAppCallManager(context.applicationContext)
-        val handle = manager.getPhoneAccountHandle()
-        val extras = Bundle().apply {
-            putBundle(CallkitConnection.EXTRA_CALL_BUNDLE, data)
-            putInt(
-                TelecomManager.EXTRA_INCOMING_VIDEO_STATE,
-                android.telecom.VideoProfile.STATE_AUDIO_ONLY,
+
+        private fun sendEventFlutter(event: String, data: Bundle) {
+            if (silenceEvents) return
+
+            val android = mapOf(
+                "isCustomNotification" to data.getBoolean(
+                    CallkitConstants.EXTRA_CALLKIT_IS_CUSTOM_NOTIFICATION,
+                    false
+                ),
+                "isCustomSmallExNotification" to data.getBoolean(
+                    CallkitConstants.EXTRA_CALLKIT_IS_CUSTOM_SMALL_EX_NOTIFICATION,
+                    false
+                ),
+                "ringtonePath" to data.getString(CallkitConstants.EXTRA_CALLKIT_RINGTONE_PATH, ""),
+                "backgroundColor" to data.getString(
+                    CallkitConstants.EXTRA_CALLKIT_BACKGROUND_COLOR,
+                    ""
+                ),
+                "backgroundUrl" to data.getString(CallkitConstants.EXTRA_CALLKIT_BACKGROUND_URL, ""),
+                "actionColor" to data.getString(CallkitConstants.EXTRA_CALLKIT_ACTION_COLOR, ""),
+                "textColor" to data.getString(CallkitConstants.EXTRA_CALLKIT_TEXT_COLOR, ""),
+                "incomingCallNotificationChannelName" to data.getString(
+                    CallkitConstants.EXTRA_CALLKIT_INCOMING_CALL_NOTIFICATION_CHANNEL_NAME,
+                    ""
+                ),
+                "missedCallNotificationChannelName" to data.getString(
+                    CallkitConstants.EXTRA_CALLKIT_MISSED_CALL_NOTIFICATION_CHANNEL_NAME,
+                    ""
+                ),
+                "isImportant" to data.getBoolean(CallkitConstants.EXTRA_CALLKIT_IS_IMPORTANT, true),
+                "isBot" to data.getBoolean(CallkitConstants.EXTRA_CALLKIT_IS_BOT, false),
             )
-        }
-        try {
-            telecom.addNewIncomingCall(handle, extras)
-            Log.d(TAG, "Telecom addNewIncomingCall id=${parsed.id}")
-        } catch (e: SecurityException) {
-            Log.w(TAG, "Telecom addNewIncomingCall rejected: ${e.message}")
-        } catch (e: Exception) {
-            Log.w(TAG, "Telecom addNewIncomingCall error: ${e.message}")
+            val missedCallNotification = mapOf(
+                "id" to data.getInt(CallkitConstants.EXTRA_CALLKIT_MISSED_CALL_ID),
+                "showNotification" to data.getBoolean(CallkitConstants.EXTRA_CALLKIT_MISSED_CALL_SHOW),
+                "count" to data.getInt(CallkitConstants.EXTRA_CALLKIT_MISSED_CALL_COUNT),
+                "subtitle" to data.getString(CallkitConstants.EXTRA_CALLKIT_MISSED_CALL_SUBTITLE),
+                "callbackText" to data.getString(CallkitConstants.EXTRA_CALLKIT_MISSED_CALL_CALLBACK_TEXT),
+                "isShowCallback" to data.getBoolean(CallkitConstants.EXTRA_CALLKIT_MISSED_CALL_CALLBACK_SHOW),
+            )
+            val callingNotification = mapOf(
+                "id" to data.getString(CallkitConstants.EXTRA_CALLKIT_CALLING_ID),
+                "showNotification" to data.getBoolean(CallkitConstants.EXTRA_CALLKIT_CALLING_SHOW),
+                "subtitle" to data.getString(CallkitConstants.EXTRA_CALLKIT_CALLING_SUBTITLE),
+                "callbackText" to data.getString(CallkitConstants.EXTRA_CALLKIT_CALLING_HANG_UP_TEXT),
+                "isShowCallback" to data.getBoolean(CallkitConstants.EXTRA_CALLKIT_CALLING_HANG_UP_SHOW),
+            )
+            val forwardData = mapOf(
+                "id" to data.getString(CallkitConstants.EXTRA_CALLKIT_ID, ""),
+                "nameCaller" to data.getString(CallkitConstants.EXTRA_CALLKIT_NAME_CALLER, ""),
+                "avatar" to data.getString(CallkitConstants.EXTRA_CALLKIT_AVATAR, ""),
+                "number" to data.getString(CallkitConstants.EXTRA_CALLKIT_HANDLE, ""),
+                "type" to data.getInt(CallkitConstants.EXTRA_CALLKIT_TYPE, 0),
+                "duration" to data.getLong(CallkitConstants.EXTRA_CALLKIT_DURATION, 0L),
+                "textAccept" to data.getString(CallkitConstants.EXTRA_CALLKIT_TEXT_ACCEPT, ""),
+                "textDecline" to data.getString(CallkitConstants.EXTRA_CALLKIT_TEXT_DECLINE, ""),
+                "acceptColor" to data.getString(CallkitConstants.EXTRA_CALLKIT_ACCEPT_COLOR, ""),
+                "declineColor" to data.getString(CallkitConstants.EXTRA_CALLKIT_DECLINE_COLOR, ""),
+                "extra" to data.getSerializable(CallkitConstants.EXTRA_CALLKIT_EXTRA),
+                "missedCallNotification" to missedCallNotification,
+                "callingNotification" to callingNotification,
+                "android" to android
+            )
+            FlutterCallkitIncomingPlugin.sendEvent(event, forwardData)
         }
     }
 
@@ -228,22 +320,8 @@ class CallkitIncomingBroadcastReceiver : BroadcastReceiver() {
         Log.d(TAG, action)
 
         when (action) {
-            "${context.packageName}.${CallkitConstants.ACTION_CALL_INCOMING}" -> {
-                try {
-                    registerTelecomIncomingCall(context, data)
-                    val incomingData = Data.fromBundle(data)
-                    if (incomingData.isFullScreen) {
-                        val intent = CallkitIncomingActivity.getIntent(context, data)
-                        context.startActivity(intent)
-                    } else {
-                        getCallkitNotificationManager()?.showIncomingNotification(data)
-                        sendEventFlutter(CallkitConstants.ACTION_CALL_INCOMING, data)
-                        addCall(context, incomingData)
-                    }
-                } catch (error: Exception) {
-                    Log.e(TAG, null, error)
-                }
-            }
+            "${context.packageName}.${CallkitConstants.ACTION_CALL_INCOMING}" ->
+                showIncomingCall(context, data)
 
             "${context.packageName}.${CallkitConstants.ACTION_CALL_START}" -> {
                 try {
@@ -344,70 +422,5 @@ class CallkitIncomingBroadcastReceiver : BroadcastReceiver() {
                 }
             }
         }
-    }
-
-    private fun sendEventFlutter(event: String, data: Bundle) {
-        if (silenceEvents) return
-
-        val android = mapOf(
-            "isCustomNotification" to data.getBoolean(
-                CallkitConstants.EXTRA_CALLKIT_IS_CUSTOM_NOTIFICATION,
-                false
-            ),
-            "isCustomSmallExNotification" to data.getBoolean(
-                CallkitConstants.EXTRA_CALLKIT_IS_CUSTOM_SMALL_EX_NOTIFICATION,
-                false
-            ),
-            "ringtonePath" to data.getString(CallkitConstants.EXTRA_CALLKIT_RINGTONE_PATH, ""),
-            "backgroundColor" to data.getString(
-                CallkitConstants.EXTRA_CALLKIT_BACKGROUND_COLOR,
-                ""
-            ),
-            "backgroundUrl" to data.getString(CallkitConstants.EXTRA_CALLKIT_BACKGROUND_URL, ""),
-            "actionColor" to data.getString(CallkitConstants.EXTRA_CALLKIT_ACTION_COLOR, ""),
-            "textColor" to data.getString(CallkitConstants.EXTRA_CALLKIT_TEXT_COLOR, ""),
-            "incomingCallNotificationChannelName" to data.getString(
-                CallkitConstants.EXTRA_CALLKIT_INCOMING_CALL_NOTIFICATION_CHANNEL_NAME,
-                ""
-            ),
-            "missedCallNotificationChannelName" to data.getString(
-                CallkitConstants.EXTRA_CALLKIT_MISSED_CALL_NOTIFICATION_CHANNEL_NAME,
-                ""
-            ),
-            "isImportant" to data.getBoolean(CallkitConstants.EXTRA_CALLKIT_IS_IMPORTANT, true),
-            "isBot" to data.getBoolean(CallkitConstants.EXTRA_CALLKIT_IS_BOT, false),
-        )
-        val missedCallNotification = mapOf(
-            "id" to data.getInt(CallkitConstants.EXTRA_CALLKIT_MISSED_CALL_ID),
-            "showNotification" to data.getBoolean(CallkitConstants.EXTRA_CALLKIT_MISSED_CALL_SHOW),
-            "count" to data.getInt(CallkitConstants.EXTRA_CALLKIT_MISSED_CALL_COUNT),
-            "subtitle" to data.getString(CallkitConstants.EXTRA_CALLKIT_MISSED_CALL_SUBTITLE),
-            "callbackText" to data.getString(CallkitConstants.EXTRA_CALLKIT_MISSED_CALL_CALLBACK_TEXT),
-            "isShowCallback" to data.getBoolean(CallkitConstants.EXTRA_CALLKIT_MISSED_CALL_CALLBACK_SHOW),
-        )
-        val callingNotification = mapOf(
-            "id" to data.getString(CallkitConstants.EXTRA_CALLKIT_CALLING_ID),
-            "showNotification" to data.getBoolean(CallkitConstants.EXTRA_CALLKIT_CALLING_SHOW),
-            "subtitle" to data.getString(CallkitConstants.EXTRA_CALLKIT_CALLING_SUBTITLE),
-            "callbackText" to data.getString(CallkitConstants.EXTRA_CALLKIT_CALLING_HANG_UP_TEXT),
-            "isShowCallback" to data.getBoolean(CallkitConstants.EXTRA_CALLKIT_CALLING_HANG_UP_SHOW),
-        )
-        val forwardData = mapOf(
-            "id" to data.getString(CallkitConstants.EXTRA_CALLKIT_ID, ""),
-            "nameCaller" to data.getString(CallkitConstants.EXTRA_CALLKIT_NAME_CALLER, ""),
-            "avatar" to data.getString(CallkitConstants.EXTRA_CALLKIT_AVATAR, ""),
-            "number" to data.getString(CallkitConstants.EXTRA_CALLKIT_HANDLE, ""),
-            "type" to data.getInt(CallkitConstants.EXTRA_CALLKIT_TYPE, 0),
-            "duration" to data.getLong(CallkitConstants.EXTRA_CALLKIT_DURATION, 0L),
-            "textAccept" to data.getString(CallkitConstants.EXTRA_CALLKIT_TEXT_ACCEPT, ""),
-            "textDecline" to data.getString(CallkitConstants.EXTRA_CALLKIT_TEXT_DECLINE, ""),
-            "acceptColor" to data.getString(CallkitConstants.EXTRA_CALLKIT_ACCEPT_COLOR, ""),
-            "declineColor" to data.getString(CallkitConstants.EXTRA_CALLKIT_DECLINE_COLOR, ""),
-            "extra" to data.getSerializable(CallkitConstants.EXTRA_CALLKIT_EXTRA),
-            "missedCallNotification" to missedCallNotification,
-            "callingNotification" to callingNotification,
-            "android" to android
-        )
-        FlutterCallkitIncomingPlugin.sendEvent(event, forwardData)
     }
 }

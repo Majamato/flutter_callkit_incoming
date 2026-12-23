@@ -187,13 +187,7 @@ class FlutterCallkitIncomingPlugin : FlutterPlugin, MethodCallHandler, ActivityA
 
     public fun showIncomingNotification(data: Data) {
         data.from = "notification"
-        //send BroadcastReceiver
-        context?.sendBroadcast(
-            CallkitIncomingBroadcastReceiver.getIntentIncoming(
-                requireNotNull(context),
-                data.toBundle()
-            )
-        )
+        context?.let { CallkitIncomingBroadcastReceiver.showIncomingCall(it, data.toBundle()) }
     }
 
     public fun showMissCallNotification(data: Data) {
@@ -268,14 +262,9 @@ class FlutterCallkitIncomingPlugin : FlutterPlugin, MethodCallHandler, ActivityA
                 "showCallkitIncoming" -> {
                     val data = Data(call.arguments() ?: HashMap())
                     data.from = "notification"
-                    //send BroadcastReceiver
-                    context?.sendBroadcast(
-                        CallkitIncomingBroadcastReceiver.getIntentIncoming(
-                            requireNotNull(context),
-                            data.toBundle()
-                        )
-                    )
-
+                    context?.let {
+                        CallkitIncomingBroadcastReceiver.showIncomingCall(it, data.toBundle())
+                    }
                     reply.success(true)
                 }
 
