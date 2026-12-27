@@ -39,7 +39,6 @@ public class SwiftFlutterCallkitIncomingPlugin: NSObject, FlutterPlugin, CXProvi
     private var answerCall : Call?
     
     private var data: Data?
-    private var isFromPushKit: Bool = false
     private var silenceEvents: Bool = false
     private let devicePushTokenVoIP = "DevicePushTokenVoIP"
 
@@ -100,8 +99,7 @@ public class SwiftFlutterCallkitIncomingPlugin: NSObject, FlutterPlugin, CXProvi
                 return
             }
             if let getArgs = args as? [String: Any] {
-                self.data = Data(args: getArgs)
-                showCallkitIncoming(self.data!, fromPushKit: false)
+                showCallkitIncoming(Data(args: getArgs), fromPushKit: false)
             }
             result(true)
             break
@@ -111,8 +109,7 @@ public class SwiftFlutterCallkitIncomingPlugin: NSObject, FlutterPlugin, CXProvi
                 return
             }
             if let getArgs = args as? [String: Any] {
-                self.data = Data(args: getArgs)
-                self.showMissedCallNotification(data!)
+                self.showMissedCallNotification(Data(args: getArgs))
             }
             result(true)
             break
@@ -132,13 +129,8 @@ public class SwiftFlutterCallkitIncomingPlugin: NSObject, FlutterPlugin, CXProvi
                 result(true)
                 return
             }
-            if(self.isFromPushKit){
-                self.endCall(self.data!)
-            }else{
-                if let getArgs = args as? [String: Any] {
-                    self.data = Data(args: getArgs)
-                    self.endCall(self.data!)
-                }
+            if let getArgs = args as? [String: Any] {
+                self.endCall(Data(args: getArgs))
             }
             result(true)
             break
@@ -181,13 +173,8 @@ public class SwiftFlutterCallkitIncomingPlugin: NSObject, FlutterPlugin, CXProvi
                 result(true)
                 return
             }
-            if(self.isFromPushKit){
-                self.connectedCall(self.data!)
-            }else{
-                    if let getArgs = args as? [String: Any] {
-                    self.data = Data(args: getArgs)
-                    self.connectedCall(self.data!)
-                    }
+            if let getArgs = args as? [String: Any] {
+                self.connectedCall(Data(args: getArgs))
             }
             result(true)
             break
@@ -258,11 +245,6 @@ public class SwiftFlutterCallkitIncomingPlugin: NSObject, FlutterPlugin, CXProvi
     }
     
     @objc public func showCallkitIncoming(_ data: Data, fromPushKit: Bool, onError: ((Error?) -> Void)? = nil) {
-        self.isFromPushKit = fromPushKit
-        if(fromPushKit){
-            self.data = data
-        }
-        
         if(data.isShowMissedCallNotification){
             CallkitNotificationManager.shared.addNotificationCategory(data.missedNotificationCallbackText)
         }
@@ -296,6 +278,7 @@ public class SwiftFlutterCallkitIncomingPlugin: NSObject, FlutterPlugin, CXProvi
         // the call is successfully reported, matching the fromPushKit variant.
         self.sharedProvider?.reportNewIncomingCall(with: uuid, update: callUpdate) { error in
             if(error == nil) {
+                self.data = data
                 self.configureAudioSession()
                 let call = Call(uuid: uuid, data: data)
                 call.handle = data.handle
@@ -313,11 +296,6 @@ public class SwiftFlutterCallkitIncomingPlugin: NSObject, FlutterPlugin, CXProvi
     }
     
     @objc public func showCallkitIncoming(_ data: Data, fromPushKit: Bool, completion: @escaping () -> Void) {
-        self.isFromPushKit = fromPushKit
-        if(fromPushKit){
-            self.data = data
-        }
-        
         if(data.isShowMissedCallNotification){
             CallkitNotificationManager.shared.addNotificationCategory(data.missedNotificationCallbackText)
         }
@@ -347,6 +325,7 @@ public class SwiftFlutterCallkitIncomingPlugin: NSObject, FlutterPlugin, CXProvi
         
         self.sharedProvider?.reportNewIncomingCall(with: uuid, update: callUpdate) { error in
             if(error == nil) {
+                self.data = data
                 self.configureAudioSession()
                 let call = Call(uuid: uuid, data: data)
                 call.handle = data.handle
@@ -360,10 +339,7 @@ public class SwiftFlutterCallkitIncomingPlugin: NSObject, FlutterPlugin, CXProvi
     
     
     @objc public func startCall(_ data: Data, fromPushKit: Bool) {
-        self.isFromPushKit = fromPushKit
-        if(fromPushKit){
-            self.data = data
-        }
+        self.data = data
         initCallkitProvider(data)
         self.callManager.startCall(data)
     }
@@ -392,51 +368,23 @@ public class SwiftFlutterCallkitIncomingPlugin: NSObject, FlutterPlugin, CXProvi
         }
     }
     
+    /// Ends the call `data` names by its ID, however it was shown. Its end is reported once.
     @objc public func endCall(_ data: Data) {
         // Guard against malformed UUID — see CallManager.swift:startCall for rationale.
-        // PushKit branch reads uuid from self.data (stored during showCallkitIncoming);
-        // non-PushKit reads from the incoming data. Either source can be invalid.
-        let uuidSourceString: String
-        if self.isFromPushKit {
-            guard let stored = self.data else {
-                NSLog("[CallkitIncoming] endCall: PushKit branch but self.data is nil — ignored")
-                return
-            }
-            uuidSourceString = stored.uuid
-            self.isFromPushKit = false
-            self.sendEvent(SwiftFlutterCallkitIncomingPlugin.ACTION_CALL_ENDED, data.toJSON())
-        } else {
-            uuidSourceString = data.uuid
-        }
-        guard let uuid = UUID(uuidString: uuidSourceString) else {
-            NSLog("[CallkitIncoming] endCall: invalid UUID '\(uuidSourceString)' — ignored")
+        guard let uuid = UUID(uuidString: data.uuid) else {
+            NSLog("[CallkitIncoming] endCall: invalid UUID '\(data.uuid)' — ignored")
             return
         }
-        let call = Call(uuid: uuid, data: data)
-
-
-        self.callManager.endCall(call: call)
+        self.callManager.endCall(call: Call(uuid: uuid, data: data))
     }
     
     @objc public func connectedCall(_ data: Data) {
         // Guard against malformed UUID — see CallManager.swift:startCall for rationale.
-        let uuidSourceString: String
-        if self.isFromPushKit {
-            guard let stored = self.data else {
-                NSLog("[CallkitIncoming] connectedCall: PushKit branch but self.data is nil — ignored")
-                return
-            }
-            uuidSourceString = stored.uuid
-            self.isFromPushKit = false
-        } else {
-            uuidSourceString = data.uuid
-        }
-        guard let uuid = UUID(uuidString: uuidSourceString) else {
-            NSLog("[CallkitIncoming] connectedCall: invalid UUID '\(uuidSourceString)' — ignored")
+        guard let uuid = UUID(uuidString: data.uuid) else {
+            NSLog("[CallkitIncoming] connectedCall: invalid UUID '\(data.uuid)' — ignored")
             return
         }
-        let call = Call(uuid: uuid, data: data)
-        self.callManager.connectedCall(call: call)
+        self.callManager.connectedCall(call: Call(uuid: uuid, data: data))
     }
     
     @objc public func activeCalls() -> [[String: Any]] {
@@ -444,7 +392,6 @@ public class SwiftFlutterCallkitIncomingPlugin: NSObject, FlutterPlugin, CXProvi
     }
     
     @objc public func endAllCalls() {
-        self.isFromPushKit = false
         self.callManager.endCallAlls()
     }
     
@@ -712,10 +659,12 @@ public class SwiftFlutterCallkitIncomingPlugin: NSObject, FlutterPlugin, CXProvi
             // TIMEOUT) so the app can notify its backend and stop ringing elsewhere.
             // Fulfill (not fail) the action: failing a legitimate end action leaves
             // a stale call in the system UI.
+            let id = action.callUUID.uuidString.lowercased()
+            let data = self.data?.uuid.lowercased() == id ? self.data! : Data(id: id, nameCaller: "", handle: "", type: 0)
             if(self.answerCall == nil && self.outgoingCall == nil){
-                sendEvent(SwiftFlutterCallkitIncomingPlugin.ACTION_CALL_DECLINE, self.data?.toJSON())
+                sendEvent(SwiftFlutterCallkitIncomingPlugin.ACTION_CALL_DECLINE, data.toJSON())
             } else {
-                sendEvent(SwiftFlutterCallkitIncomingPlugin.ACTION_CALL_ENDED, self.data?.toJSON())
+                sendEvent(SwiftFlutterCallkitIncomingPlugin.ACTION_CALL_ENDED, data.toJSON())
             }
             self.clearCallStateSlots(for: action.callUUID)
             action.fulfill()
@@ -726,7 +675,7 @@ public class SwiftFlutterCallkitIncomingPlugin: NSObject, FlutterPlugin, CXProvi
         let wasUnanswered = (self.answerCall == nil && self.outgoingCall == nil)
         self.clearCallStateSlots(for: action.callUUID)
         if wasUnanswered {
-            sendEvent(SwiftFlutterCallkitIncomingPlugin.ACTION_CALL_DECLINE, self.data?.toJSON())
+            sendEvent(SwiftFlutterCallkitIncomingPlugin.ACTION_CALL_DECLINE, call.data.toJSON())
             if let appDelegate = UIApplication.shared.delegate as? CallkitIncomingAppDelegate {
                 appDelegate.onDecline(call, action)
             } else {
@@ -900,16 +849,29 @@ public class SwiftFlutterCallkitIncomingPlugin: NSObject, FlutterPlugin, CXProvi
 class EventCallbackHandler: NSObject, FlutterStreamHandler {
     private var eventSink: FlutterEventSink?
     
+    /// What happened before Dart listened for the first time; nil from then on. A call push starts a
+    /// closed app, and the user may answer or decline before its Dart code is up. An engine that
+    /// never listens keeps only the latest.
+    private var early: [[String : Any]]? = []
+    private static let maxEarly = 20
+    
     public func send(_ event: String, _ body: Any) {
         let data: [String : Any] = [
             "event": event,
             "body": body
         ]
-        eventSink?(data)
+        if let eventSink = eventSink {
+            eventSink(data)
+        } else if early != nil {
+            early = Array((early! + [data]).suffix(Self.maxEarly))
+        }
     }
     
     func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
         self.eventSink = events
+        let missed = early ?? []
+        early = nil
+        missed.forEach { events($0) }
         return nil
     }
     
